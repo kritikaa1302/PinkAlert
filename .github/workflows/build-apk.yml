@@ -44,7 +44,10 @@ jobs:
               'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_LOCATION', 'POST_NOTIFICATIONS'])
           s = re.sub(r'(<manifest[^>]*>\s*)', lambda m: m.group(1) + '\n' + perms, s, count=1)
           s = s.replace('<application', '<application android:usesCleartextTraffic="true"', 1)
-          svc = '        <service android:name="id.flutter.flutter_background_service.BackgroundService" android:foregroundServiceType="location" android:exported="false" />\n'
+          if 'xmlns:tools' not in s:
+              s = s.replace('<manifest ', '<manifest xmlns:tools="http://schemas.android.com/tools" ', 1)
+          # The plugin already declares this service; only add the location type (no 'exported' clash)
+          svc = '        <service android:name="id.flutter.flutter_background_service.BackgroundService" android:foregroundServiceType="location" tools:replace="android:foregroundServiceType" />\n'
           s = s.replace('</application>', svc + '    </application>', 1)
           open(p, 'w').write(s)
 
@@ -72,3 +75,4 @@ jobs:
         with:
           name: PinkAlert-apk
           path: mobile_flutter/build/app/outputs/flutter-apk/app-release.apk
+          
