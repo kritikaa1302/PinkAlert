@@ -1,11 +1,7 @@
 name: Build Android APK
 
-# Builds the Flutter app in the cloud - no Android Studio needed.
-# Run it from the GitHub "Actions" tab (Run workflow), then download the APK from the run's Artifacts.
 on:
   workflow_dispatch:
-  push:
-    paths: ['mobile_flutter/**', '.github/workflows/build-apk.yml']
 
 jobs:
   apk:
@@ -15,22 +11,63 @@ jobs:
         working-directory: mobile_flutter
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
-      # Generates the missing Gradle wrapper / Android scaffolding without touching your lib/ code
-      - name: Generate missing Flutter scaffolding
+
+      # Throw away the hand-written Android folder and let Flutter generate a fresh,
+      # up-to-date one (fixes the old Android Gradle Plugin version error).
+      - name: Generate fresh Android project
         run: |
-          flutter create --platforms=android --org com.pinkalert .
-          rm -rf android/app/src/main/kotlin/com/pinkalert/pinkalert_mobile test
+          rm -rf android test
+          flutter create --platforms=android --org com.pinkalert --project-name pinkalert_mobile .
+          sed -i "s#@drawable/ic_launcher#@mipmap/ic_launcher#g" lib/main.dart
+
+      # Re-apply the app's permissions, background location service and notification support
+      - name: Patch Android config
+        run: |
+          python3 - <<'PY'
+          import re, os
+          base = 'android/app'
+
+          p = base + '/src/main/AndroidManifest.xml'
+          s = open(p).read()
+          perms = ''.join('    <uses-permission android:name="android.permission.%s" />\n' % n for n in [
+              'INTERNET', 'ACCESS_FINE_LOCATION', 'ACCESS_COARSE_LOCATION', 'ACCESS_BACKGROUND_LOCATION',
+              'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_LOCATION', 'POST_NOTIFICATIONS'])
+          s = re.sub(r'(<manifest[^>]*>\s*)', lambda m: m.group(1) + '\n' + perms, s, count=1)
+          s = s.replace('<application', '<application android:usesCleartextTraffic="true"', 1)
+          svc = '        <service android:name="id.flutter.flutter_background_service.BackgroundService" android:foregroundServiceType="location" android:exported="false" />\n'
+          s = s.replace('</application>', svc + '    </application>', 1)
+          open(p, 'w').write(s)
+
+          kts = os.path.join(base, 'build.gradle.kts')
+          if os.path.exists(kts):
+              p, flag, dep = kts, 'isCoreLibraryDesugaringEnabled = true', 'dependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
+          else:
+              p, flag, dep = os.path.join(base, 'build.gradle'), 'coreLibraryDesugaringEnabled true', 'dependencies {\n    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"\n}\n'
+          s = open(p).read()
+          if re.search(r'compileOptions\s*\{', s):
+              s = re.sub(r'(compileOptions\s*\{)', r'\1\n        ' + flag, s, count=1)
+          else:
+              s = re.sub(r'(\nandroid\s*\{)', r'\1\n    compileOptions {\n        ' + flag + '\n    }', s, count=1)
+          s += '\n' + dep
+          open(p, 'w').write(s)
+          print('android patched OK')
+          PY
+
       - run: flutter pub get
+
       - name: Build APK
         run: flutter build apk --release --dart-define=PINKALERT_API=${{ vars.PINKALERT_API || 'https://YOUR-BACKEND.onrender.com/api' }}
+
       - uses: actions/upload-artifact@v4
         with:
           name: PinkAlert-apk
